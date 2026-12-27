@@ -1,7 +1,7 @@
 {
   "Name": "自动钓鱼（跳过小游戏）",
   "Author": "z9x9z",
-  "Version": "1.0.0",
+  "Version": "1.0.1",
   "Description": "只需抛竿一次：自动咬钩、瞬间完美钓鱼、跳过钓鱼小游戏，并在原来的鱼漂位置自动继续；上鱼时用不打断操作的提示显示鱼名、尺寸与品质。",
   "UniqueID": "z9x9z.InstantFishing",
   "EntryDll": "InstantFishing.dll",

@@ -540,6 +540,7 @@ namespace InstantFishing
                 recordSize = farmer.caughtFish(qualifiedId, size, fromFishPond, numCaught);
 
             // Match the vanilla XP award in FishingRod.doPullFishFromWater (perfect catch + 40%).
+            // Vanilla computes XP from the pre-perfect quality, so do this before the quality upgrade below.
             if (!fromFishPond && metadata.TypeIdentifier == "(O)" && !Game1.isFestival())
             {
                 int xp = Math.Max(1, (quality + 1) * 3 + difficulty / 3);
@@ -548,6 +549,16 @@ namespace InstantFishing
                 if (isBoss)
                     xp *= 5;
                 farmer.gainExperience(1, xp);
+            }
+
+            // Match the vanilla perfect-catch quality upgrade in FishingRod.doPullFishFromWater:
+            // silver -> gold, gold/iridium -> iridium (normal quality stays normal).
+            if (wasPerfect)
+            {
+                if (quality >= 2)
+                    quality = 4;
+                else if (quality >= 1)
+                    quality = 2;
             }
 
             rod.whichFish = metadata;
