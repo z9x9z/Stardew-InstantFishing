@@ -6,7 +6,7 @@
     <ImplicitUsings>disable</ImplicitUsings>
     <AssemblyName>InstantFishing</AssemblyName>
     <RootNamespace>InstantFishing</RootNamespace>
-    <Version>1.0.1</Version>
+    <Version>1.1.0</Version>
     <Deterministic>true</Deterministic>
     <EnableModDeploy>false</EnableModDeploy>
     <EnableModZip>false</EnableModZip>

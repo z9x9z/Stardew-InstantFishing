@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.IO;
 using System.Linq;
 using System.Reflection;
@@ -9,6 +10,7 @@ using Microsoft.Xna.Framework.Input;
 using StardewModdingAPI;
 using StardewModdingAPI.Events;
 using StardewValley;
+using StardewValley.Extensions;
 using StardewValley.ItemTypeDefinitions;
 using StardewValley.Menus;
 using StardewValley.Tools;
@@ -29,6 +31,9 @@ namespace InstantFishing
 
         /// <summary>Show a non-blocking HUD message when a fish is caught.</summary>
         public bool ShowCatchNotification { get; set; } = true;
+
+        /// <summary>Automatically catch fishing treasure chests and collect their loot into the inventory.</summary>
+        public bool AutoCollectTreasure { get; set; } = true;
     }
 
     /// <summary>The subset of the Generic Mod Config Menu API used by this mod.</summary>
@@ -61,6 +66,7 @@ namespace InstantFishing
 
         // Reused single HUD toast so quick catches do not flood the HUD message list.
         private static HUDMessage _catchToast;
+        private static HUDMessage _chestToast;
 
         private Harmony _harmony;
 
@@ -169,6 +175,13 @@ namespace InstantFishing
                     setValue: value => Config.ShowCatchNotification = value,
                     name: () => "显示上鱼提示",
                     tooltip: () => "上鱼时用不打断操作的 HUD 提示显示鱼名、尺寸、品质，并标注新图鉴/新纪录；多条一起上钩时显示数量。\n不会暂停游戏，也不会中断连续钓鱼。"
+                );
+                api.AddBoolOption(
+                    mod: this.ModManifest,
+                    getValue: () => Config.AutoCollectTreasure,
+                    setValue: value => Config.AutoCollectTreasure = value,
+                    name: () => "自动收取钓鱼宝箱",
+                    tooltip: () => "遇到钓鱼宝箱时视为直接捕获成功，并按原版规则生成宝箱战利品（含金色宝箱、钓鱼大师加成、鱼籽/技能书等），自动放入背包并显示宝箱战利品提示。\n不会弹出需要手动拾取的宝箱界面，连续钓鱼不中断；若背包放不下，则保留原版宝箱界面并停止自动钓鱼。\n关闭后将跳过宝箱，不获得宝箱战利品。"
                 );
                 api.AddParagraph(this.ModManifest, () => "说明：保留原版鱼种/大小/品质、经验、图鉴、任务、鱼饵与鱼钩消耗、体力消耗。\n停止方式：移动（方向键）、打开菜单、切换工具或按住其他操作。多人游戏会自动保持原版钓鱼。");
             }
@@ -482,6 +495,8 @@ namespace InstantFishing
                 int difficulty = (int)bobber.difficulty;
                 bool perfect = bobber.perfect;
                 bool bossFish = bobber.bossFish;
+                bool treasure = bobber.treasure;
+                bool goldenTreasure = bobber.goldenTreasure;
                 string baitId = __instance.GetBait()?.QualifiedItemId;
 
                 int numCaught = (bossFish || !(baitId == "(O)774") || !(Game1.random.NextDouble() < 0.25 + Game1.player.DailyLuck / 2.0)) ? 1 : 2;
@@ -492,7 +507,7 @@ namespace InstantFishing
                 string setFlag = fish?.SetFlagOnPickup;
 
                 Game1.exitActiveMenu();
-                FinishInstantCatch(__instance, Game1.player, fishId, size, quality, difficulty, perfect, fromFishPond: false, setFlag, bossFish, numCaught);
+                FinishInstantCatch(__instance, Game1.player, fishId, size, quality, difficulty, perfect, fromFishPond: false, setFlag, bossFish, numCaught, treasure, goldenTreasure);
             }
             catch (Exception ex)
             {
@@ -515,7 +530,7 @@ namespace InstantFishing
 
             try
             {
-                FinishInstantCatch(__instance, Game1.player, fishId, fishSize, fishQuality, fishDifficulty, wasPerfect, fromFishPond, setFlagOnCatch, isBossFish, Math.Max(1, numCaught));
+                FinishInstantCatch(__instance, Game1.player, fishId, fishSize, fishQuality, fishDifficulty, wasPerfect, fromFishPond, setFlagOnCatch, isBossFish, Math.Max(1, numCaught), treasureCaught, false);
                 return false;
             }
             catch (Exception ex)
@@ -526,7 +541,7 @@ namespace InstantFishing
             }
         }
 
-        private static void FinishInstantCatch(FishingRod rod, Farmer farmer, string fishId, int size, int quality, int difficulty, bool wasPerfect, bool fromFishPond, string setFlag, bool isBoss, int numCaught)
+        private static void FinishInstantCatch(FishingRod rod, Farmer farmer, string fishId, int size, int quality, int difficulty, bool wasPerfect, bool fromFishPond, string setFlag, bool isBoss, int numCaught, bool treasure, bool goldenTreasure)
         {
             ItemMetadata metadata = ItemRegistry.GetMetadata(fishId);
             string qualifiedId = metadata.QualifiedItemId;
@@ -561,21 +576,38 @@ namespace InstantFishing
                     quality = 2;
             }
 
+            bool collectTreasure = treasure && !fromFishPond && Config.AutoCollectTreasure;
+
             rod.whichFish = metadata;
             rod.fishSize = size;
             rod.fishQuality = quality;
             rod.fromFishPond = fromFishPond;
             rod.setFlagOnCatch = setFlag;
             rod.numberOfFishCaught = numCaught;
-            rod.treasureCaught = false; // no blocking treasure menu in automatic mode
             rod.bossFish = isBoss;
             rod.gotTroutDerbyTag = false;
+            rod.goldenTreasure = collectTreasure && goldenTreasure;
+            rod.lastUser = farmer;
 
-            ShowCatchNotification(qualifiedId, size, quality, numCaught, isNewSpecies, recordSize);
+            if (collectTreasure)
+            {
+                rod.treasureCaught = true;
+                rod.fishCaught = false;
+                rod.showingTreasure = false;
 
-            // Vanilla final step: consumes bait/tackle on the next tick, creates the item with quality,
-            // updates Precision Fishing stats, notifies special orders, and puts it in the inventory.
-            rod.doneHoldingFish(farmer);
+                FinishTreasureCatch(rod, farmer, fromFishPond, numCaught);
+                ShowCatchNotification(qualifiedId, size, quality, numCaught, isNewSpecies, recordSize);
+            }
+            else
+            {
+                rod.treasureCaught = false; // treasure skipped when auto-collect is disabled
+                ShowCatchNotification(qualifiedId, size, quality, numCaught, isNewSpecies, recordSize);
+
+                // Vanilla final step: consumes bait/tackle on the next tick, creates the item with quality,
+                // updates Precision Fishing stats, notifies special orders, and puts it in the inventory.
+                rod.doneHoldingFish(farmer);
+            }
+
             rod.recastTimerMs = 0;
 
             _caughtAtTick = Game1.ticks;
@@ -585,6 +617,149 @@ namespace InstantFishing
             {
                 _autoActive = false;
                 _pendingRecast = false;
+            }
+        }
+
+        /// <summary>
+        /// Complete a fishing treasure chest without the minigame or blocking chest menu: let vanilla
+        /// generate the exact treasure loot list (including golden chest and mastery bonuses), take the
+        /// items into the inventory, and keep the chest menu only if the inventory is full.
+        /// </summary>
+        private static void FinishTreasureCatch(FishingRod rod, Farmer farmer, bool fromFishPond, int numCaught)
+        {
+            // openTreasureMenuEndFunction is the vanilla method run when the chest finishes opening.
+            // It calls doneFishing(consumeBaitAndTackle: true), increments FishingTreasures, grants the
+            // chest XP, rolls loot, and opens an ItemGrabMenu. Passing remainingFish=1 puts the fish as
+            // the first item so the fish is settled together with the treasure loot.
+            rod.openTreasureMenuEndFunction(1);
+
+            ItemGrabMenu menu = Game1.activeClickableMenu as ItemGrabMenu;
+            IList<Item> menuItems = menu?.ItemsToGrabMenu?.actualInventory;
+            List<Item> rolledItems = new List<Item>();
+            if (menuItems != null)
+            {
+                for (int i = 0; i < menuItems.Count; i++)
+                {
+                    if (menuItems[i] != null)
+                        rolledItems.Add(menuItems[i]);
+                }
+            }
+
+            // Close the generated menu; reopen it below only if some items can't fit in the inventory.
+            Game1.exitActiveMenu();
+
+            Item fishItem = rolledItems.Count > 0 ? rolledItems[0] : null;
+            List<Item> lootItems = rolledItems.Count > 1 ? rolledItems.GetRange(1, rolledItems.Count - 1) : new List<Item>();
+
+            // openTreasureMenuEndFunction calls doneFishing() before CreateFish(), which resets
+            // numberOfFishCaught to 1; restore the Challenge Bait multi-catch stack like CreateFish would.
+            if (fishItem != null && numCaught > 1 && fishItem.HasTypeObject()
+                && fishItem.QualifiedItemId != "(O)79" && fishItem.QualifiedItemId != "(O)842")
+            {
+                fishItem.Stack = numCaught;
+            }
+
+            // Vanilla doneHoldingFish does these in its treasure branch before putting the fish in the inventory.
+            if (fishItem != null)
+            {
+                if ((fishItem.Category == -4 || fishItem.HasContextTag("counts_as_fish_catch")) && !fromFishPond)
+                    Game1.player.stats.Increment("PreciseFishCaught", Math.Max(1, numCaught));
+
+                var specialOrders = farmer.team?.specialOrders;
+                if (!Game1.isFestival() && !fromFishPond && fishItem.HasTypeObject() && specialOrders != null)
+                {
+                    foreach (var specialOrder in specialOrders)
+                        specialOrder.onFishCaught?.Invoke(farmer, fishItem);
+                }
+            }
+
+            // Capture loot names/icons before adding items (merging stacks may change item.Stack).
+            List<string> lootDescriptions = new List<string>();
+            Item lootIcon = null;
+            foreach (Item item in lootItems)
+            {
+                if (item == null)
+                    continue;
+                lootDescriptions.Add(item.Stack > 1 ? $"{item.DisplayName}×{item.Stack}" : item.DisplayName);
+                if (lootIcon == null)
+                {
+                    try
+                    {
+                        lootIcon = ItemRegistry.Create(item.QualifiedItemId, 1, 0);
+                    }
+                    catch
+                    {
+                        lootIcon = item;
+                    }
+                }
+            }
+
+            List<Item> leftovers = new List<Item>();
+            foreach (Item item in rolledItems)
+            {
+                if (item == null)
+                    continue;
+                if (!farmer.addItemToInventoryBool(item))
+                    leftovers.Add(item);
+            }
+
+            if (leftovers.Count > 0 && menu != null && menuItems != null)
+            {
+                menuItems.Clear();
+                foreach (Item leftover in leftovers)
+                    menuItems.Add(leftover);
+                Game1.activeClickableMenu = menu;
+                MonitorInstance?.Log($"钓鱼宝箱：背包已满，{leftovers.Count} 件物品留在宝箱中，自动钓鱼将停止。", LogLevel.Info);
+            }
+
+            ShowTreasureNotification(lootDescriptions, lootIcon, leftovers.Count > 0);
+        }
+
+        private static void ShowTreasureNotification(List<string> lootDescriptions, Item icon, bool leftoverInChest)
+        {
+            if (!Config.ShowCatchNotification)
+                return;
+            if (lootDescriptions.Count == 0 && !leftoverInChest)
+                return;
+
+            try
+            {
+                StringBuilder text = new StringBuilder("钓鱼宝箱：");
+                const int maxShown = 4;
+                for (int i = 0; i < lootDescriptions.Count && i < maxShown; i++)
+                {
+                    if (i > 0)
+                        text.Append("、");
+                    text.Append(lootDescriptions[i]);
+                }
+                if (lootDescriptions.Count > maxShown)
+                    text.Append($" 等{lootDescriptions.Count}件");
+                if (lootDescriptions.Count == 0)
+                    text.Append("（空）");
+                if (leftoverInChest)
+                    text.Append("（背包已满，部分留在宝箱中）");
+
+                string message = text.ToString();
+                if (_chestToast != null && Game1.hudMessages.Contains(_chestToast))
+                {
+                    _chestToast.message = message;
+                    _chestToast.messageSubject = icon;
+                    _chestToast.number = -1;
+                    _chestToast.timeLeft = 4500f;
+                    _chestToast.transparency = 1f;
+                }
+                else
+                {
+                    _chestToast = new HUDMessage(message, 4500f)
+                    {
+                        messageSubject = icon
+                    };
+                    Game1.addHUDMessage(_chestToast);
+                }
+            }
+            catch (Exception ex)
+            {
+                MonitorInstance?.Log($"显示宝箱提示失败（不影响钓鱼）：{ex.Message}", LogLevel.Trace);
             }
         }
 
